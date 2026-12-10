@@ -1,11 +1,12 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { ActivatedRoute,Router, RouterLink } from '@angular/router';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { AuthService } from '../../../../core/auth.service';
+
 
 @Component({
   selector: 'app-login',
@@ -19,10 +20,12 @@ import { AuthService } from '../../../../core/auth.service';
   ],
   templateUrl: './login.html',
 })
+
 export class Login {
   private readonly formBuilder = inject(FormBuilder);
   private readonly router = inject(Router);
   private readonly auth = inject(AuthService);
+  private readonly route = inject(ActivatedRoute);
 
   loginForm = this.formBuilder.nonNullable.group({
     email: ['', [Validators.required, Validators.email]],
@@ -45,7 +48,10 @@ export class Login {
     this.loginForm.disable();
 
     this.auth.login(email.trim(), password).subscribe({
-      next: () => this.router.navigate(['/dashboard']),
+      next: () => {
+        const returnUrl = this.route.snapshot.queryParamMap.get('returnUrl');
+        this.router.navigateByUrl(returnUrl && returnUrl.startsWith('/') ? returnUrl : '/dashboard');
+      },
       error: (err: Error) => {
         this.loginError.set(err.message);
         this.loggingIn.set(false);

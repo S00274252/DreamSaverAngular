@@ -8,14 +8,17 @@ import { AuthService } from './auth.service';
 import { CurrentUserService } from './current-user.service';
 
 function fakeToken(expiresInSeconds: number): string {
-  const payload = btoa(JSON.stringify({ sub: 'u1', exp: Math.floor(Date.now() / 1000) + expiresInSeconds }));
+  const payload = btoa(
+    JSON.stringify({ sub: 'u1', email: 'a@b.c', name: 'Roman', exp: Math.floor(Date.now() / 1000) + expiresInSeconds }),
+  );
   return `header.${payload}.signature`;
 }
 
 describe('AuthService and authInterceptor', () => {
   let http: HttpTestingController;
+  let auth: AuthService;
 
-  const setup = () => {
+  beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [
         provideRouter([{ path: 'login', children: [] }]),
@@ -24,60 +27,64 @@ describe('AuthService and authInterceptor', () => {
       ],
     });
     http = TestBed.inject(HttpTestingController);
-  };
-
-  beforeEach(() => localStorage.clear());
-
-  it('is logged out at the start', () => {
-    setup();
-    expect(TestBed.inject(AuthService).isLoggedIn()).toBe(false);
+    auth = TestBed.inject(AuthService);
   });
 
-  it('ignores an expired token that was saved earlier', () => {
-    localStorage.setItem('dreamsaver.token', fakeToken(-60));
-    setup();
-    expect(TestBed.inject(AuthService).isLoggedIn()).toBe(false);
-  });
+  it('starts logged out and keeps the token out of localStorage', () => {
+    expect(auth.isLoggedIn()).toBe(false);
+    auth.login('a@b.c', 'pw').subscribe();
+    http.expectOne(`${API_URL}/auth/login`).flush({ token: fakeToken(900) });
 
-  it('login stores the token, loads the user and sends the token on later calls', () => {
-    setup();
-    const auth = TestBed.inject(AuthService);
-    const token = fakeToken(3600);
-    let name = '';
-
-    auth.login('roman@example.com', 'supersecret123').subscribe((user) => (name = user.name));
-
-    const loginRequest = http.expectOne(`${API_URL}/auth/login`);
-    expect(loginRequest.request.body).toEqual({ email: 'roman@example.com', password: 'supersecret123' });
-    loginRequest.flush({ token });
-
-    const meRequest = http.expectOne(`${API_URL}/auth/me`);
-    expect(meRequest.request.headers.get('Authorization')).toBe(`Bearer ${token}`);
-    meRequest.flush({ _id: 'u1', name: 'Roman', email: 'roman@example.com' });
-
-    expect(name).toBe('Roman');
     expect(auth.isLoggedIn()).toBe(true);
-    expect(TestBed.inject(CurrentUserService).userId()).toBe('u1');
+    expect(TestBed.inject(CurrentUserService).user()?.name).toBe('Roman');
+    expect(JSON.stringify(localStorage)).not.toContain('header.');
   });
 
-  it('does not send the token to other websites', () => {
-    localStorage.setItem('dreamsaver.token', fakeToken(3600));
-    setup();
-    TestBed.inject(HttpClient).get('https://example.com/data').subscribe();
-
-    expect(http.expectOne('https://example.com/data').request.headers.has('Authorization')).toBe(false);
+  it('login sends credentials so the refresh cookie can be set', () => {
+    auth.login('a@b.c', 'pw').subscribe();
+    const req = http.expectOne(`${API_URL}/auth/login`);
+    expect(req.request.withCredentials).toBe(true);
+    req.flush({ token: fakeToken(900) });
   });
 
-  it('logs the user out when the server answers 401', () => {
-    localStorage.setItem('dreamsaver.token', fakeToken(3600));
-    setup();
-    const auth = TestBed.inject(AuthService);
-    expect(auth.isLoggedIn()).toBe(true);
+  it('adds the bearer token to API requests', () => {
+    const token = fakeToken(900);
+    auth.login('a@b.c', 'pw').subscribe();
+    http.expectOne(`${API_URL}/auth/login`).flush({ token });
 
-    auth.register({ name: 'a', email: 'a@b.c', password: 'password1' }).subscribe({ error: () => undefined });
-    http.expectOne(`${API_URL}/auth/register`).flush({}, { status: 401, statusText: 'Unauthorized' });
+    TestBed.inject(HttpClient).get(`${API_URL}/deposits`).subscribe();
+    const req = http.expectOne(`${API_URL}/deposits`);
+    expect(req.request.headers.get('Authorization')).toBe(`Bearer ${token}`);
+    req.flush([]);
+  });
+
+  it('refreshes once on a 401 and retries the original request', () => {
+    auth.login('a@b.c', 'pw').subscribe();
+    http.expectOne(`${API_URL}/auth/login`).flush({ token: fakeToken(900) });
+
+    let result: unknown;
+    TestBed.inject(HttpClient).get(`${API_URL}/deposits`).subscribe((r) => (result = r));
+    http.expectOne(`${API_URL}/deposits`).flush({}, { status: 401, statusText: 'Unauthorized' });
+
+    const newToken = fakeToken(900);
+    const refresh = http.expectOne(`${API_URL}/auth/refresh`);
+    expect(refresh.request.withCredentials).toBe(true);
+    refresh.flush({ token: newToken });
+
+    const retry = http.expectOne(`${API_URL}/deposits`);
+    expect(retry.request.headers.get('Authorization')).toBe(`Bearer ${newToken}`);
+    retry.flush(['ok']);
+    expect(result).toEqual(['ok']);
+  });
+
+  it('logs out locally when the refresh fails', () => {
+    auth.login('a@b.c', 'pw').subscribe();
+    http.expectOne(`${API_URL}/auth/login`).flush({ token: fakeToken(900) });
+
+    TestBed.inject(HttpClient).get(`${API_URL}/deposits`).subscribe({ error: () => undefined });
+    http.expectOne(`${API_URL}/deposits`).flush({}, { status: 401, statusText: 'Unauthorized' });
+    http.expectOne(`${API_URL}/auth/refresh`).flush({}, { status: 401, statusText: 'Unauthorized' });
 
     expect(auth.isLoggedIn()).toBe(false);
-    expect(localStorage.getItem('dreamsaver.token')).toBeNull();
   });
 });

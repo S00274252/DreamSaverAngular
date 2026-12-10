@@ -1,0 +1,1 @@
+export const environment = { production: true, apiUri: 'https://localhost:3000/api/v1' };
